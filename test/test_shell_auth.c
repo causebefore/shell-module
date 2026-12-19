@@ -195,10 +195,10 @@ void test_login_without_password_verify_fails(void)
 
 void test_init_with_password_verify(void)
 {
-    shell_t sh;
+    shell_t        sh;
     shell_config_t cfg = {
         .write           = mock_write,
-        .password_verify  = custom_verify_always_pass,
+        .password_verify = custom_verify_always_pass,
     };
     shell_init(&sh, &cfg);
     TEST_ASSERT_EQUAL_PTR(custom_verify_always_pass, sh.password_verify);

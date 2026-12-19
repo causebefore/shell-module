@@ -9,6 +9,7 @@
  */
 
 #include "shell_port_rtt.h"
+
 #include "SEGGER_RTT.h"
 
 #include <stdint.h>
@@ -52,12 +53,12 @@ static void rtt_critical_exit(void* ctx, uint32_t state)
 /* ==================== 后端实例 ==================== */
 
 static const shell_port_backend_t s_rtt_backend = {
-    .ctx = NULL,
-    .write = rtt_write,
-    .read = rtt_read,
+    .ctx            = NULL,
+    .write          = rtt_write,
+    .read           = rtt_read,
     .critical_enter = rtt_critical_enter,
-    .critical_exit = rtt_critical_exit,
-    .start = NULL, /* RTT 无需硬件启动 */
+    .critical_exit  = rtt_critical_exit,
+    .start          = NULL, /* RTT 无需硬件启动 */
 };
 
 /* ==================== 公共 API ==================== */

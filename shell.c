@@ -8,8 +8,13 @@
  * For study and research only
  */
 #include "shell.h"
-#include "shell_ansi.h"
 
+#include "shell_ansi.h"
+#include "shell_internal.h"
+
+#include <errno.h>
+#include <limits.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -244,7 +249,7 @@ static void refresh_line(shell_t* sh)
     if (back > 0)
     {
         char cur[8];
-        int n = snprintf(cur, sizeof(cur), "\033[%dD", back);
+        int  n = snprintf(cur, sizeof(cur), "\033[%dD", back);
         if (n > 0)
         {
             sh->write(cur, (uint16_t) n);
@@ -256,7 +261,7 @@ static void refresh_line(shell_t* sh)
 
 #if SHELL_USING_HISTORY
 
-    #define STR_LOGIN_PREFIX "login "
+    #define STR_LOGIN_PREFIX "login"
     #define STR_LOGIN_MASKED "login ***"
 
 static void hist_add(shell_t* sh, const char* cmd)
@@ -264,6 +269,17 @@ static void hist_add(shell_t* sh, const char* cmd)
     if (!cmd || !cmd[0])
     {
         return;
+    }
+    /* 与 exec_cmd 的空白分隔规则一致；先脱敏再去重，不保存认证参数。 */
+    const char* name = cmd;
+    while (*name == ' ' || *name == '\t')
+    {
+        name++;
+    }
+    size_t name_len = strcspn(name, " \t");
+    if (name_len == sizeof(STR_LOGIN_PREFIX) - 1 && strncmp(name, STR_LOGIN_PREFIX, name_len) == 0)
+    {
+        cmd = STR_LOGIN_MASKED;
     }
     if (sh->hist_cnt > 0)
     {
@@ -274,15 +290,7 @@ static void hist_add(shell_t* sh, const char* cmd)
         }
     }
 
-    /* 过滤 login 命令中的密码，防止密码泄露到历史记录 */
-    if (strncmp(cmd, STR_LOGIN_PREFIX, sizeof(STR_LOGIN_PREFIX) - 1) == 0)
-    {
-        strncpy(sh->hist[sh->hist_idx], STR_LOGIN_MASKED, SHELL_CMD_SIZE - 1);
-    }
-    else
-    {
-        strncpy(sh->hist[sh->hist_idx], cmd, SHELL_CMD_SIZE - 1);
-    }
+    strncpy(sh->hist[sh->hist_idx], cmd, SHELL_CMD_SIZE - 1);
     sh->hist[sh->hist_idx][SHELL_CMD_SIZE - 1] = '\0';
     sh->hist_idx                               = (sh->hist_idx + 1) % SHELL_HISTORY_MAX;
     if (sh->hist_cnt < SHELL_HISTORY_MAX)
@@ -687,6 +695,12 @@ void shell_input(shell_t* sh, char ch)
         return;
     }
 
+    /* 仅紧邻 CR 的 LF 属于同一换行，ESC/透传等路径也要结束配对。 */
+    if (ch != KEY_LF)
+    {
+        sh->last_was_cr = 0;
+    }
+
 #if SHELL_USING_PASSTHROUGH
     if (sh->is_passthrough)
     {
@@ -813,10 +827,16 @@ void shell_task(shell_t* sh)
         shell_print(sh, ANSI_CLEAR);
         shell_print(sh, STR_BANNER);
 #if SHELL_USING_LOG_QUEUE
-        /* 先排空调度器启动前积压的日志，再显示提示符，避免日志粘到提示符后面 */
-        shell_log_drain(sh);
+        /* 启动日志排空后会恢复提示符，仅在队列为空时单独显示。 */
+        if (sh->log_head != sh->log_tail)
+        {
+            shell_log_drain(sh);
+        }
+        else
 #endif
-        show_prompt(sh);
+        {
+            show_prompt(sh);
+        }
     }
 
     char    buf[16];
@@ -854,6 +874,38 @@ void shell_task(shell_t* sh)
 }
 
 /* ==================== 日志输出(尾行模式) ==================== */
+
+/* 队列按整批输出，分块间不插入提示符或光标控制序列。 */
+uint8_t shell_log_begin(shell_t* sh)
+{
+    if (!sh || !sh->write)
+    {
+        return 0;
+    }
+#if SHELL_USING_PASSTHROUGH
+    if (sh->is_passthrough)
+    {
+        return 0;
+    }
+#endif
+    if (!sh->is_active)
+    {
+        shell_print(sh, ANSI_CLEARLN);
+    }
+    return 1;
+}
+
+void shell_log_end(shell_t* sh, char last)
+{
+    if (!sh->is_active)
+    {
+        if (last != '\n')
+        {
+            shell_print(sh, STR_CRLF);
+        }
+        refresh_line(sh);
+    }
+}
 
 void shell_log(const char* buf, int len)
 {
@@ -901,7 +953,7 @@ void shell_log(const char* buf, int len)
      */
 #define SHELL_LOG_BUF_SIZE (1 + 200 + 32 + SHELL_CMD_SIZE + 3 + 8)
     static char out_buf[SHELL_LOG_BUF_SIZE];
-    int16_t pos = 0;
+    int16_t     pos = 0;
 
     /* 回到行首 */
     out_buf[pos++] = '\r';
@@ -972,6 +1024,9 @@ void shell_set_passthrough(shell_t* sh, void (*handler)(uint8_t))
     }
     sh->pt_handler     = handler;
     sh->is_passthrough = 1;
+    #if SHELL_USING_LOG_QUEUE
+    shell_log_drain(sh); /* 进入透传时抛弃尚未显示的日志。 */
+    #endif
     shell_print(sh, STR_PASSTHROUGH_ON);
 }
 
@@ -981,6 +1036,9 @@ void shell_exit_passthrough(shell_t* sh)
     {
         return;
     }
+    #if SHELL_USING_LOG_QUEUE
+    shell_log_drain(sh); /* 清理透传期间的数据后再恢复控制台。 */
+    #endif
     sh->is_passthrough = 0;
     sh->pt_handler     = NULL;
     shell_print(sh, STR_PASSTHROUGH_OFF);
@@ -1049,45 +1107,62 @@ int cmd_history(int argc, char* argv[])
 
 #if SHELL_USING_VAR
 
-/* 解析字符串为数值 (支持十进制和十六进制) */
-static int parse_number(const char* str, uint8_t* is_float, int32_t* ival, float* fval)
+/* 依据目标类型转换，全部检查通过后才写变量，避免截断或符号回绕。 */
+static int32_t parse_number(const char* str, const shell_var_t* var)
 {
-    *is_float = 0;
-    *ival     = 0;
-    *fval     = 0.0f;
-
-    if (!str || !str[0])
+    char* end = NULL;
+    if (!str || !str[0] || !var->ptr)
     {
         return -1;
     }
-
-    const char* scan = str;
-    while (*scan)
+    errno = 0;
+    switch (var->type)
     {
-        if (*scan == '.' || *scan == 'e' || *scan == 'E')
-        {
-            char*  end   = NULL;
-            double value = strtod(str, &end);
-            if (end == str || *end != '\0')
+        case SHELL_VAR_UINT:
             {
-                return -1;
+                if (str[0] == '-')
+                {
+                    return -1;
+                }
+                uintmax_t value = strtoul(str, &end, 0);
+                if (end == str || *end || errno == ERANGE || value > UINT_MAX)
+                {
+                    return -1;
+                }
+                *(unsigned int*) var->ptr = (unsigned int) value;
+                return 0;
             }
-            *is_float = 1;
-            *fval     = (float) value;
-            return 0;
-        }
-        scan++;
+        case SHELL_VAR_INT:
+        case SHELL_VAR_BOOL:
+            {
+                intmax_t value = strtol(str, &end, 0);
+                if (end == str || *end || errno == ERANGE || value < INT_MIN || value > INT_MAX)
+                {
+                    return -1;
+                }
+                if (var->type == SHELL_VAR_INT)
+                {
+                    *(int*) var->ptr = (int) value;
+                }
+                else
+                {
+                    *(uint8_t*) var->ptr = (value != 0);
+                }
+                return 0;
+            }
+        case SHELL_VAR_FLOAT:
+            {
+                float value = strtof(str, &end);
+                if (end == str || *end || errno == ERANGE || !isfinite(value))
+                {
+                    return -1;
+                }
+                *(float*) var->ptr = value;
+                return 0;
+            }
+        default:
+            return -1;
     }
-
-    char* end   = NULL;
-    long  value = strtol(str, &end, 0);
-    if (end == str || *end != '\0')
-    {
-        return -1;
-    }
-
-    *ival = (int32_t) value;
-    return 0;
 }
 
 /* 查找变量 */
@@ -1177,49 +1252,15 @@ int cmd_var(int argc, char* argv[])
         return -1;
     }
 
-    uint8_t is_float;
-    float   fval;
-    int32_t ival;
-    if (parse_number(argv[2], &is_float, &ival, &fval) != 0)
+    if (var->type == SHELL_VAR_STRING)
+    {
+        shell_print(sh, STR_VAR_CANT_MODIFY);
+        return -1;
+    }
+    if (parse_number(argv[2], var) != 0)
     {
         shell_print(sh, STR_VAR_INVALID);
         return -1;
-    }
-
-    switch (var->type)
-    {
-        case SHELL_VAR_INT:
-            if (is_float)
-            {
-                shell_print(sh, STR_VAR_INVALID);
-                return -1;
-            }
-            *(int*) var->ptr = ival;
-            break;
-        case SHELL_VAR_UINT:
-            if (is_float)
-            {
-                shell_print(sh, STR_VAR_INVALID);
-                return -1;
-            }
-            *(unsigned int*) var->ptr = (unsigned int) ival;
-            break;
-        case SHELL_VAR_FLOAT:
-            *(float*) var->ptr = is_float ? fval : (float) ival;
-            break;
-        case SHELL_VAR_BOOL:
-            if (is_float)
-            {
-                shell_print(sh, STR_VAR_INVALID);
-                return -1;
-            }
-            *(uint8_t*) var->ptr = (ival != 0) ? 1 : 0;
-            break;
-        case SHELL_VAR_STRING:
-            shell_print(sh, STR_VAR_CANT_MODIFY);
-            return -1;
-        default:
-            break;
     }
 
     print_var(sh, var);

@@ -132,7 +132,7 @@ static void setup_shell(void)
 {
     mock_write_reset();
     shell_config_t cfg = {
-        .write = mock_write,
+        .write           = mock_write,
         .password_verify = test_password_verify,
     };
     shell_init(&s_sh, &cfg);
@@ -182,7 +182,7 @@ void test_init_null_pointer(void)
 
 void test_init_sets_callbacks(void)
 {
-    shell_t sh;
+    shell_t        sh;
     shell_config_t cfg = {.write = mock_write};
     shell_init(&sh, &cfg);
     TEST_ASSERT_EQUAL_PTR(mock_write, sh.write);
@@ -840,15 +840,26 @@ void test_task_null_shell(void)
 
 void test_task_first_call_shows_banner(void)
 {
-    shell_t sh;
+    shell_t        sh;
     shell_config_t cfg = {.write = mock_write};
     shell_init(&sh, &cfg);
-    sh.read      = mock_read;
+    sh.read = mock_read;
     mock_write_reset();
     mock_read_set("", 0);
     shell_task(&sh);
     TEST_ASSERT_TRUE(mock_write_contains("Shell"));
     TEST_ASSERT_EQUAL_UINT8(1, sh.is_inited);
+    TEST_ASSERT_EQUAL_STRING(SHELL_PROMPT, strstr(mock_write_get(), SHELL_PROMPT));
+}
+
+void test_task_first_call_with_queued_log_shows_one_prompt(void)
+{
+    s_sh.is_inited = 0;
+    mock_read_set("", 0);
+    shell_log_text_isr(&s_sh, "boot log");
+    shell_task(&s_sh);
+    TEST_ASSERT_TRUE(mock_write_contains("boot log\r\n"));
+    TEST_ASSERT_EQUAL_STRING(SHELL_PROMPT, strstr(mock_write_get(), SHELL_PROMPT));
 }
 
 void test_task_reads_and_processes(void)
@@ -1046,9 +1057,158 @@ void test_cmd_logout_via_command(void)
  * 主入口
  * ================================================================= */
 
+static void review_cr_then_lf_command(void)
+{
+    input_string("record first\rrecord second\n");
+    TEST_ASSERT_EQUAL_STRING("second", test_cmd_record_get_argv(1));
+}
+
+static void review_login_leading_space_history(void)
+{
+    input_command(" login admin admin");
+    TEST_ASSERT_EQUAL_UINT8(1, s_sh.is_checked);
+    TEST_ASSERT_EQUAL_STRING("login ***", s_sh.hist[0]);
+}
+
+static void review_hex_containing_e(void)
+{
+    input_command("var test_uint 0xDEAD");
+    TEST_ASSERT_EQUAL_UINT(0xDEAD, s_test_uint);
+}
+
+static void review_uint32_max(void)
+{
+    input_command("var test_uint 4294967295");
+    TEST_ASSERT_EQUAL_UINT32(UINT32_MAX, s_test_uint);
+}
+
+static void review_uint_negative(void)
+{
+    input_command("var test_uint -1");
+    TEST_ASSERT_EQUAL_UINT(100, s_test_uint);
+    TEST_ASSERT_TRUE(mock_write_contains("Invalid variable value"));
+}
+
+static void review_queued_log_passthrough(void)
+{
+    shell_set_passthrough(&s_sh, test_pt_handler);
+    mock_write_reset();
+    shell_log_text_isr(&s_sh, "background log\r\n");
+    shell_log_drain(&s_sh);
+    TEST_ASSERT_EQUAL_UINT(0, mock_write_len());
+}
+
+static void review_queued_log_restores_input_line(void)
+{
+    input_string("record pending");
+    mock_write_reset();
+    shell_log_text_isr(&s_sh, "background log\r\n");
+    shell_log_drain(&s_sh);
+    TEST_ASSERT_TRUE(mock_write_contains("> record pending"));
+}
+
+static void review_history_whitespace_and_logout(void)
+{
+    input_command("  login admin admin");
+    input_command("logout");
+    mock_write_reset();
+    input_command("history");
+    TEST_ASSERT_FALSE(mock_write_contains("admin admin"));
+    TEST_ASSERT_TRUE(mock_write_contains("login ***"));
+    hist_add(&s_sh, "\tlogin\tadmin\tsecret");
+    mock_write_reset();
+    input_command("history");
+    TEST_ASSERT_FALSE(mock_write_contains("secret"));
+}
+
+static void review_numeric_limits(void)
+{
+    char command[96];
+    snprintf(command, sizeof(command), "var test_int %d", INT_MIN);
+    input_command(command);
+    TEST_ASSERT_EQUAL_INT(INT_MIN, s_test_int);
+    snprintf(command, sizeof(command), "var test_int %d", INT_MAX);
+    input_command(command);
+    TEST_ASSERT_EQUAL_INT(INT_MAX, s_test_int);
+    mock_write_reset();
+    input_command("var test_int 999999999999999999999999");
+    TEST_ASSERT_TRUE(mock_write_contains("Invalid variable value"));
+    TEST_ASSERT_EQUAL_INT(INT_MAX, s_test_int);
+    input_command("var test_int -999999999999999999999999");
+    TEST_ASSERT_EQUAL_INT(INT_MAX, s_test_int);
+    input_command("var test_uint 0xdead");
+    TEST_ASSERT_EQUAL_UINT(0xdead, s_test_uint);
+    input_command("var test_uint 4294967296");
+    TEST_ASSERT_EQUAL_UINT(0xdead, s_test_uint);
+    input_command("var test_uint 1e3");
+    TEST_ASSERT_EQUAL_UINT(0xdead, s_test_uint);
+}
+
+static void review_float_range(void)
+{
+    input_command("var test_float 1e3");
+    TEST_ASSERT_EQUAL_FLOAT(1000.0f, s_test_float);
+    const char* invalid[] = {"nan", "inf", "-inf", "1e99", "1e-99"};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+    {
+        char command[64];
+        snprintf(command, sizeof(command), "var test_float %s", invalid[i]);
+        mock_write_reset();
+        input_command(command);
+        TEST_ASSERT_EQUAL_FLOAT(1000.0f, s_test_float);
+        TEST_ASSERT_TRUE(mock_write_contains("Invalid variable value"));
+    }
+}
+
+static void review_queued_log_batch_and_cursor(void)
+{
+    char message[400];
+    memset(message, 'X', sizeof(message));
+    /* ANSI 序列跨越 128 字节的消费分块边界。 */
+    memcpy(message + 126, "\033[31m", 5);
+    memcpy(message + 394, "\033[0m\r\n", 6);
+    input_string("record pending");
+    input_string("\033[D\033[D");
+    mock_write_reset();
+    TEST_ASSERT_EQUAL_INT(sizeof(message), shell_log_isr(&s_sh, (const uint8_t*) message, sizeof(message)));
+    shell_log_drain(&s_sh);
+    TEST_ASSERT_TRUE(mock_write_contains("\033[31m"));
+    TEST_ASSERT_TRUE(mock_write_contains("> record pending\033[2D"));
+    TEST_ASSERT_EQUAL_UINT(14, s_sh.cmd_len);
+    TEST_ASSERT_EQUAL_UINT(12, s_sh.cmd_pos);
+    TEST_ASSERT_EQUAL_MEMORY(message, mock_write_get() + strlen(ANSI_CLEARLN), sizeof(message));
+}
+
+static void review_passthrough_discards_pending_logs(void)
+{
+    shell_log_text_isr(&s_sh, "before transfer\r\n");
+    shell_set_passthrough(&s_sh, test_pt_handler);
+    mock_write_reset();
+    TEST_ASSERT_EQUAL_INT(0, shell_log_text_isr(&s_sh, "during transfer\r\n"));
+    shell_log_drain(&s_sh);
+    TEST_ASSERT_EQUAL_UINT(0, mock_write_len());
+    shell_exit_passthrough(&s_sh);
+    mock_write_reset();
+    shell_log_drain(&s_sh);
+    TEST_ASSERT_EQUAL_UINT(0, mock_write_len());
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(review_cr_then_lf_command);
+    RUN_TEST(review_login_leading_space_history);
+    RUN_TEST(review_hex_containing_e);
+    RUN_TEST(review_uint32_max);
+    RUN_TEST(review_uint_negative);
+    RUN_TEST(review_queued_log_passthrough);
+    RUN_TEST(review_queued_log_restores_input_line);
+    RUN_TEST(review_history_whitespace_and_logout);
+    RUN_TEST(review_numeric_limits);
+    RUN_TEST(review_float_range);
+    RUN_TEST(review_queued_log_batch_and_cursor);
+    RUN_TEST(review_passthrough_discards_pending_logs);
+
 
     /* 初始化 */
     RUN_TEST(test_init_null_pointer);
@@ -1145,6 +1305,7 @@ int main(void)
     /* shell_task */
     RUN_TEST(test_task_null_shell);
     RUN_TEST(test_task_first_call_shows_banner);
+    RUN_TEST(test_task_first_call_with_queued_log_shows_one_prompt);
     RUN_TEST(test_task_reads_and_processes);
 
     /* shell_log */

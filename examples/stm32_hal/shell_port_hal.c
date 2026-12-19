@@ -17,15 +17,16 @@
  *   5. 在主循环中调用 shell_port_task()
  */
 
+#include "stm32f1xx_hal.h" /* 根据实际芯片系列修改头文件 */
+
 #include "shell.h"
 #include "shell_ansi.h"
 
-#include "stm32f1xx_hal.h"  /* 根据实际芯片系列修改头文件 */
 #include <string.h>
 
 /* ==================== 硬件配置 ==================== */
 
-extern UART_HandleTypeDef huart1;  /* CubeMX 生成的句柄 */
+extern UART_HandleTypeDef huart1; /* CubeMX 生成的句柄 */
 
 /* ==================== Shell 实例 ==================== */
 
@@ -67,7 +68,7 @@ static int shell_read(char* buf, uint16_t max_len)
 
 /* ==================== 中断接收方式 (推荐) ==================== */
 
-static uint8_t s_rx_byte;  /* 单字节接收缓冲 */
+static uint8_t s_rx_byte; /* 单字节接收缓冲 */
 
 /**
  * @brief USART 接收完成回调 (在 stm32f1xx_it.c 中调用)
@@ -161,7 +162,9 @@ static int cmd_sysinfo(int argc, char* argv[])
     shell_printf(g_shell, "  MCU:      STM32F103\r\n");
     shell_printf(g_shell, "  HAL:      %s\r\n", HAL_GetHalVersion());
     shell_printf(g_shell, "  Uptime:   %lu ms\r\n", HAL_GetTick());
-    shell_printf(g_shell, " "  "Heap:     %lu bytes free\r\n",
+    shell_printf(g_shell,
+                 " "
+                 "Heap:     %lu bytes free\r\n",
                  (unsigned long) HAL_GetFreeHeapSize());
 
     return 0;

@@ -61,7 +61,7 @@ static const shell_user_t s_shell_users[] = {
     {"guest", SHELL_PERM_USER },
 };
 
-#define USER_COUNT (sizeof(s_shell_users) / sizeof(s_shell_users[0]))
+    #define USER_COUNT (sizeof(s_shell_users) / sizeof(s_shell_users[0]))
 
 static int shell_user_password_verify(const shell_user_t* user, const char* input_password)
 {

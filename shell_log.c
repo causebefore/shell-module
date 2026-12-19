@@ -8,16 +8,20 @@
  * For study and research only
  */
 #include "shell.h"
+#include "shell_internal.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 
 #if SHELL_USING_LOG_QUEUE
 
-/* 编译时校验: SHELL_LOG_QUEUE_SIZE 必须是2的幂 */
-#if (SHELL_LOG_QUEUE_SIZE & (SHELL_LOG_QUEUE_SIZE - 1)) != 0
-    #error "SHELL_LOG_QUEUE_SIZE must be a power of 2"
-#endif
+    #define STR_LOG_DROPPED "[log dropped %" PRIu32 " bytes]\r\n"
+
+    /* 编译时校验: SHELL_LOG_QUEUE_SIZE 必须是2的幂 */
+    #if (SHELL_LOG_QUEUE_SIZE & (SHELL_LOG_QUEUE_SIZE - 1)) != 0
+        #error "SHELL_LOG_QUEUE_SIZE must be a power of 2"
+    #endif
 
 static uint32_t shell_log_lock(shell_t* sh)
 {
@@ -60,9 +64,16 @@ int shell_log_isr(shell_t* sh, const uint8_t* data, uint16_t len)
         return 0;
     }
 
-    uint16_t written = 0;
+    uint16_t written    = 0;
     uint32_t lock_state = shell_log_lock(sh);
-    uint16_t head    = sh->log_head;
+    #if SHELL_USING_PASSTHROUGH
+    if (sh->is_passthrough)
+    {
+        shell_log_unlock(sh, lock_state);
+        return 0; /* 透传明确采用抑制策略，不将日志混入协议或延后显示。 */
+    }
+    #endif
+    uint16_t head = sh->log_head;
 
     for (uint16_t i = 0; i < len; i++)
     {
@@ -74,7 +85,7 @@ int shell_log_isr(shell_t* sh, const uint8_t* data, uint16_t len)
             break;
         }
         sh->log_buf[head] = data[i];
-        head = next;
+        head              = next;
         written++;
     }
 
@@ -113,8 +124,19 @@ void shell_log_drain(shell_t* sh)
     }
 
     uint32_t lock_state = shell_log_lock(sh);
-    uint16_t tail = sh->log_tail;
-    uint16_t head = sh->log_head;
+    uint16_t tail       = sh->log_tail;
+    uint16_t head       = sh->log_head;
+    #if SHELL_USING_PASSTHROUGH
+    if (sh->is_passthrough)
+    {
+        sh->log_tail             = head;
+        sh->log_dropped_reported = sh->log_dropped_total;
+        shell_log_unlock(sh, lock_state);
+        return;
+    }
+    #endif
+    uint32_t dropped         = sh->log_dropped_total - sh->log_dropped_reported;
+    sh->log_dropped_reported = sh->log_dropped_total;
     __asm volatile("" ::: "memory"); /* 确保先读取 head 再访问数据 */
     shell_log_unlock(sh, lock_state);
 
@@ -124,30 +146,13 @@ void shell_log_drain(shell_t* sh)
         return;
     }
 
+    uint8_t begun = 0;
+    char    last  = '\n';
+
     /*
      * 输出丢弃报告 (如果有)
      * 只在有新丢弃时报告，避免重复输出
      */
-    if (sh->log_dropped_total != sh->log_dropped_reported)
-    {
-        lock_state = shell_log_lock(sh);
-        uint32_t dropped = sh->log_dropped_total - sh->log_dropped_reported;
-        sh->log_dropped_reported = sh->log_dropped_total;
-        shell_log_unlock(sh, lock_state);
-
-        char drop_msg[48];
-        int  n = snprintf(drop_msg, sizeof(drop_msg),
-                          "\r\n[log dropped %lu bytes]\r\n", (unsigned long) dropped);
-        if (n > 0)
-        {
-            if (n > (int) sizeof(drop_msg) - 1)
-            {
-                n = sizeof(drop_msg) - 1;
-            }
-            sh->write(drop_msg, (uint16_t) n);
-        }
-    }
-
     while (tail != head)
     {
         uint8_t  temp[SHELL_LOG_DRAIN_CHUNK_SIZE];
@@ -164,8 +169,31 @@ void shell_log_drain(shell_t* sh)
         sh->log_tail = tail;
         shell_log_unlock(sh, lock_state);
 
+        if (!begun)
+        {
+            if (!shell_log_begin(sh))
+            {
+                return;
+            }
+            begun = 1;
+            if (dropped != 0U)
+            {
+                char    drop_msg[48];
+                int32_t n = snprintf(drop_msg, sizeof(drop_msg), STR_LOG_DROPPED, dropped);
+                if (n > 0)
+                {
+                    if ((size_t) n >= sizeof(drop_msg))
+                    {
+                        n = sizeof(drop_msg) - 1;
+                    }
+                    sh->write(drop_msg, (uint16_t) n);
+                }
+            }
+        }
         sh->write((const char*) temp, chunk);
+        last = (char) temp[chunk - 1U];
     }
+    shell_log_end(sh, last);
 }
 
 #endif /* SHELL_USING_LOG_QUEUE */

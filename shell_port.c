@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <string.h>
 
-static shell_t s_shell;
+static shell_t                     s_shell;
 static const shell_port_backend_t* s_backend;
 
 /* ==================== trampoline 回调 ==================== */
@@ -66,9 +66,9 @@ int shell_port_init(const shell_port_backend_t* backend)
     s_backend = backend;
 
     shell_config_t cfg = {
-        .write = shell_port_write_trampoline,
+        .write          = shell_port_write_trampoline,
         .critical_enter = shell_port_critical_enter_trampoline,
-        .critical_exit = shell_port_critical_exit_trampoline,
+        .critical_exit  = shell_port_critical_exit_trampoline,
 #if SHELL_USING_AUTH
         .password_verify = NULL,
 #endif

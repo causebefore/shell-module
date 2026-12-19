@@ -17,23 +17,24 @@
  *   5. 在主循环中调用 shell_port_task()
  */
 
+#include "stm32f10x.h" /* 根据实际芯片系列修改头文件 */
+
 #include "shell.h"
 #include "shell_ansi.h"
 
-#include "stm32f10x.h"  /* 根据实际芯片系列修改头文件 */
-#include <string.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 
 /* ==================== 硬件配置 ==================== */
 
-#define SHELL_USART           USART1
-#define SHELL_USART_CLK       RCC_APB2Periph_USART1
-#define SHELL_USART_GPIO      GPIOA
-#define SHELL_USART_GPIO_CLK  RCC_APB2Periph_GPIOA
-#define SHELL_USART_TX_PIN    GPIO_Pin_9
-#define SHELL_USART_RX_PIN    GPIO_Pin_10
-#define SHELL_USART_IRQn      USART1_IRQn
+#define SHELL_USART            USART1
+#define SHELL_USART_CLK        RCC_APB2Periph_USART1
+#define SHELL_USART_GPIO       GPIOA
+#define SHELL_USART_GPIO_CLK   RCC_APB2Periph_GPIOA
+#define SHELL_USART_TX_PIN     GPIO_Pin_9
+#define SHELL_USART_RX_PIN     GPIO_Pin_10
+#define SHELL_USART_IRQn       USART1_IRQn
 #define SHELL_USART_IRQHandler USART1_IRQHandler
 
 /* ==================== Shell 实例 ==================== */
@@ -49,7 +50,8 @@ static void shell_write(const char* data, uint16_t len)
 {
     for (uint16_t i = 0; i < len; i++)
     {
-        while (USART_GetFlagStatus(SHELL_USART, USART_FLAG_TXE) == RESET);
+        while (USART_GetFlagStatus(SHELL_USART, USART_FLAG_TXE) == RESET)
+            ;
         USART_SendData(SHELL_USART, data[i]);
     }
 }
@@ -114,8 +116,8 @@ static void shell_uart_init(void)
     GPIO_Init(SHELL_USART_GPIO, &GPIO_InitStructure);
 
     /* 配置 RX 引脚 (浮空输入) */
-    GPIO_InitStructure.GPIO_Pin   = SHELL_USART_RX_PIN;
-    GPIO_InitStructure.GPIO_Mode  = GPIO_Mode_IN_FLOATING;
+    GPIO_InitStructure.GPIO_Pin  = SHELL_USART_RX_PIN;
+    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IN_FLOATING;
     GPIO_Init(SHELL_USART_GPIO, &GPIO_InitStructure);
 
     /* 配置 USART 参数 */
@@ -244,7 +246,7 @@ void shell_port_init(void)
     // s_shell.read = shell_read;
 
     /* 方式2: 使用中断接收 (推荐) */
-    s_shell.read = NULL;  /* 不设置 read，使用环形缓冲区 */
+    s_shell.read = NULL; /* 不设置 read，使用环形缓冲区 */
 
     /* 可选: 设置自定义密码验证 */
     // shell_set_password_verify(&s_shell, custom_password_verify);

@@ -76,11 +76,11 @@ typedef void (*shell_critical_exit_fn_t)(uint32_t state);
 /* Shell配置结构体 */
 typedef struct
 {
-    void (*write)(const char* data, uint16_t len);  /* 必须实现 */
-    shell_critical_enter_fn_t critical_enter;        /* 可选: 进入临界区 */
-    shell_critical_exit_fn_t  critical_exit;         /* 可选: 退出临界区 */
+    void (*write)(const char* data, uint16_t len); /* 必须实现 */
+    shell_critical_enter_fn_t critical_enter;      /* 可选: 进入临界区 */
+    shell_critical_exit_fn_t  critical_exit;       /* 可选: 退出临界区 */
 #if SHELL_USING_AUTH
-    shell_password_verify_fn_t password_verify;      /* 可选，未设置时登录失败 */
+    shell_password_verify_fn_t password_verify; /* 可选，未设置时登录失败 */
 #endif
     /* 可扩展：未来可添加其他配置项 */
 } shell_config_t;
@@ -284,11 +284,11 @@ typedef struct
 
 #if SHELL_USING_LOG_QUEUE
     /* ISR日志队列 */
-    uint8_t log_buf[SHELL_LOG_QUEUE_SIZE];
-    volatile uint16_t log_head;           // ISR写
-    volatile uint16_t log_tail;           // 主循环读
-    volatile uint32_t log_dropped_total;  // 丢弃计数
-    uint32_t log_dropped_reported;        // 已报告的丢弃计数
+    uint8_t           log_buf[SHELL_LOG_QUEUE_SIZE];
+    volatile uint16_t log_head;              // ISR写
+    volatile uint16_t log_tail;              // 主循环读
+    volatile uint32_t log_dropped_total;     // 丢弃计数
+    uint32_t          log_dropped_reported;  // 已报告的丢弃计数
 #endif
 
     const shell_cmd_t* cmds;
@@ -298,19 +298,19 @@ typedef struct
     uint8_t esc_buf[4];
     uint8_t esc_idx;
     uint8_t last_was_cr; /* 上一个字符是 CR，用于跳过 \r\n 中的 \n */
-    uint8_t is_active; /* 命令执行中标志，用于尾行模式优化 */
-    uint8_t is_inited; /* 首次任务初始化标志 */
+    uint8_t is_active;   /* 命令执行中标志，用于尾行模式优化 */
+    uint8_t is_inited;   /* 首次任务初始化标志 */
 
 #if SHELL_USING_PASSTHROUGH
-    uint8_t is_passthrough;
+    volatile uint8_t is_passthrough; /* 主循环切换，日志 ISR 读取 */
     void (*pt_handler)(uint8_t ch);
 #endif
 
 #if SHELL_USING_AUTH
-    const shell_user_t* users;            /* 用户列表 */
-    uint8_t             user_cnt;         /* 用户数量 */
-    const shell_user_t* cur_user;         /* 当前用户 */
-    uint8_t             is_checked;       /* 密码已校验 */
+    const shell_user_t*        users;           /* 用户列表 */
+    uint8_t                    user_cnt;        /* 用户数量 */
+    const shell_user_t*        cur_user;        /* 当前用户 */
+    uint8_t                    is_checked;      /* 密码已校验 */
     shell_password_verify_fn_t password_verify; /* 自定义密码验证回调 (可选) */
 #endif
 
@@ -344,8 +344,10 @@ int  shell_rx_read(shell_t* sh, char* buf, uint16_t max_len);           /* 主�
 
 #if SHELL_USING_LOG_QUEUE
 /* ISR日志队列API */
-int shell_log_isr(shell_t* sh, const uint8_t* data, uint16_t len);
-int shell_log_text_isr(shell_t* sh, const char* s);
+/* 入队可来自任务/ISR；drain、输入处理及透传切换必须在同一消费上下文。
+ * 透传期间丢弃日志；交互期间整批输出后恢复提示符、输入行和光标。 */
+int  shell_log_isr(shell_t* sh, const uint8_t* data, uint16_t len);
+int  shell_log_text_isr(shell_t* sh, const char* s);
 void shell_log_drain(shell_t* sh);
 #endif
 

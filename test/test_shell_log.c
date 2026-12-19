@@ -57,7 +57,7 @@ uint16_t g_test_var_count = 1;
 
 /* ==================== 测试夹具 ==================== */
 
-static shell_t s_sh;
+static shell_t  s_sh;
 static uint16_t s_lock_count;
 static uint16_t s_unlock_count;
 static uint32_t s_last_unlock_state;
@@ -85,7 +85,7 @@ static void slow_write_inject_isr(const char* data, uint16_t len)
     {
         uint8_t injected[32];
         memset(injected, 'I', sizeof(injected));
-        s_inject_on_write = 0;
+        s_inject_on_write    = 0;
         s_injected_write_len = (uint16_t) shell_log_isr(&s_sh, injected, sizeof(injected));
     }
 }
@@ -95,13 +95,13 @@ static void setup_shell(void)
     mock_write_reset();
     shell_config_t cfg = {.write = mock_write};
     shell_init(&s_sh, &cfg);
-    s_sh.read      = mock_read;
-    s_sh.is_inited = 1;
-    s_lock_count   = 0;
-    s_unlock_count = 0;
-    s_last_unlock_state = 0;
+    s_sh.read            = mock_read;
+    s_sh.is_inited       = 1;
+    s_lock_count         = 0;
+    s_unlock_count       = 0;
+    s_last_unlock_state  = 0;
     s_injected_write_len = 0;
-    s_inject_on_write = 0;
+    s_inject_on_write    = 0;
 }
 
 void setUp(void)
@@ -145,9 +145,9 @@ void test_log_isr_multiple_writes(void)
 void test_log_isr_uses_configured_critical_section(void)
 {
     shell_config_t cfg = {
-        .write = mock_write,
+        .write          = mock_write,
         .critical_enter = test_critical_enter,
-        .critical_exit = test_critical_exit,
+        .critical_exit  = test_critical_exit,
     };
     shell_init(&s_sh, &cfg);
 
@@ -331,11 +331,12 @@ void test_log_drain_wrap_around(void)
 
 void test_log_drain_releases_queue_before_slow_write(void)
 {
+    s_sh.is_active = 1; /* 本用例只校验数据释放，交互恢复另有回归测试。 */
     uint8_t initial[SHELL_LOG_QUEUE_SIZE - 6u];
     memset(initial, 'A', sizeof(initial));
 
     shell_log_isr(&s_sh, initial, sizeof(initial));
-    s_sh.write = slow_write_inject_isr;
+    s_sh.write        = slow_write_inject_isr;
     s_inject_on_write = 1;
 
     shell_log_drain(&s_sh);

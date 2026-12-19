@@ -90,11 +90,11 @@ static int fake_start(void* ctx)
 static shell_port_backend_t make_backend(void)
 {
     shell_port_backend_t backend = {
-        .ctx = &s_fake,
-        .write = fake_write,
+        .ctx            = &s_fake,
+        .write          = fake_write,
         .critical_enter = fake_critical_enter,
-        .critical_exit = fake_critical_exit,
-        .start = fake_start,
+        .critical_exit  = fake_critical_exit,
+        .start          = fake_start,
     };
     return backend;
 }
@@ -111,7 +111,7 @@ void tearDown(void)
 void test_port_init_rejects_missing_backend_or_write(void)
 {
     shell_port_backend_t backend = make_backend();
-    backend.write = NULL;
+    backend.write                = NULL;
 
     TEST_ASSERT_EQUAL_INT(-1, shell_port_init(NULL));
     TEST_ASSERT_EQUAL_INT(-1, shell_port_init(&backend));
@@ -132,7 +132,7 @@ void test_port_init_starts_backend_and_routes_write(void)
 void test_port_init_returns_start_error(void)
 {
     shell_port_backend_t backend = make_backend();
-    s_fake.start_result = -7;
+    s_fake.start_result          = -7;
 
     TEST_ASSERT_EQUAL_INT(-7, shell_port_init(&backend));
 }
@@ -140,7 +140,7 @@ void test_port_init_returns_start_error(void)
 void test_port_init_rolls_back_shell_on_start_error(void)
 {
     shell_port_backend_t backend = make_backend();
-    s_fake.start_result = -7;
+    s_fake.start_result          = -7;
 
     TEST_ASSERT_EQUAL_INT(-7, shell_port_init(&backend));
     TEST_ASSERT_NULL(g_shell);
@@ -162,7 +162,7 @@ void test_port_forwards_critical_hooks_to_log_queue(void)
 void test_port_rx_from_isr_feeds_shell_rx_buffer(void)
 {
     shell_port_backend_t backend = make_backend();
-    char                 rx[2] = {0};
+    char                 rx[2]   = {0};
 
     TEST_ASSERT_EQUAL_INT(0, shell_port_init(&backend));
     shell_port_rx_from_isr((uint8_t) 'A');
@@ -174,8 +174,8 @@ void test_port_rx_from_isr_feeds_shell_rx_buffer(void)
 void test_port_rx_buf_from_isr_feeds_shell_rx_buffer(void)
 {
     shell_port_backend_t backend = make_backend();
-    const uint8_t        data[] = {'A', 'B', 'C'};
-    char                 rx[4] = {0};
+    const uint8_t        data[]  = {'A', 'B', 'C'};
+    char                 rx[4]   = {0};
 
     TEST_ASSERT_EQUAL_INT(0, shell_port_init(&backend));
     shell_port_rx_buf_from_isr(data, sizeof(data));

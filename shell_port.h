@@ -19,8 +19,8 @@ typedef struct
     shell_port_start_fn_t          start;          /* 可选 */
 } shell_port_backend_t;
 
-int shell_port_init(const shell_port_backend_t* backend);
-void shell_port_task(void);
+int      shell_port_init(const shell_port_backend_t* backend);
+void     shell_port_task(void);
 shell_t* shell_port_get_shell(void);
 
 /* ISR/DMA callback entry points. These only feed the shell RX buffer. */

@@ -22,7 +22,8 @@
 #include "shell.h"
 #include "shell_ansi.h"
 
-#include <string.h>
+#include <stdarg.h>
+#include <stdio.h>
 
 /* ==================== 硬件配置 ==================== */
 
@@ -97,11 +98,11 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef* huart)
 /* ==================== 日志输出 ==================== */
 
 /**
- * @brief 带时间戳的日志输出 (可在中断中调用)
- * @note  使用 ISR 安全日志队列，由主循环 drain 输出
+ * @brief 将格式化日志交给主循环输出，关闭日志队列时忽略此调用
  */
 void shell_log_printf(const char* fmt, ...)
 {
+#if SHELL_USING_LOG_QUEUE
     char    buf[128];
     va_list ap;
     va_start(ap, fmt);
@@ -116,6 +117,9 @@ void shell_log_printf(const char* fmt, ...)
         }
         shell_log_text_isr(&s_shell, buf);
     }
+#else
+    (void) fmt;
+#endif
 }
 
 /* ==================== 密码验证 (可选) ==================== */
@@ -150,6 +154,8 @@ static const shell_user_t s_users[] = {
 
 /* ==================== 导出命令示例 ==================== */
 
+unsigned long HAL_GetFreeHeapSize(void);
+
 /**
  * @brief 系统信息命令
  */
@@ -160,7 +166,7 @@ static int cmd_sysinfo(int argc, char* argv[])
 
     shell_printf_color(g_shell, ANSI_COLOR_CYAN, "System Information:\r\n");
     shell_printf(g_shell, "  MCU:      STM32F103\r\n");
-    shell_printf(g_shell, "  HAL:      %s\r\n", HAL_GetHalVersion());
+    shell_printf(g_shell, "  HAL:      0x%08lX\r\n", (unsigned long) HAL_GetHalVersion());
     shell_printf(g_shell, "  Uptime:   %lu ms\r\n", HAL_GetTick());
     shell_printf(g_shell,
                  " "
@@ -234,13 +240,4 @@ __weak unsigned long HAL_GetFreeHeapSize(void)
     /* 示例: 使用 FreeRTOS 的 xPortGetFreeHeapSize() */
     /* 或使用 newlib 的 mallinfo() */
     return 0;
-}
-
-/**
- * @brief 获取 HAL 版本字符串 (需要实现)
- */
-__weak const char* HAL_GetHalVersion(void)
-{
-    /* 根据实际 HAL 版本返回 */
-    return "1.x.x";
 }

@@ -2,7 +2,7 @@
  *
  * @file shell.h
  * @author liu (lbq08@foxmail.com)
- * @brief shell模块头文件 - 精简CLI版本
+ * @brief 嵌入式调试控制台接口
  *
  * @copyright Copyright (c) 2026 liu
  * For study and research only
@@ -12,6 +12,7 @@
 
 #include "shell_cfg.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* 命令结构体 */
@@ -88,7 +89,7 @@ typedef struct
 /* ==================== 命令导出宏 ==================== */
 /*
  * 使用方法：在任意 .c 文件中添加命令：
- *   SHELL_EXPORT_CMD(test, "Test command", cmd_test);
+ *   SHELL_EXPORT_CMD(test, "Test command", cmd_test, SHELL_PERM_NONE);
  *
  * 链接脚本需要添加：
  *   .shell_cmd :
@@ -172,6 +173,11 @@ typedef struct
             .desc = _desc,                                                                                             \
             .func = _func,                                                                                             \
         }
+#endif
+
+#if !SHELL_USING_COMPLETION
+    /* 关闭补全时只忽略候选列表，命令及其权限照常注册。 */
+    #define SHELL_EXPORT_CMD_LIST(_name, _desc, _func, _perm, _list) SHELL_EXPORT_CMD(_name, _desc, _func, _perm)
 #endif
 
 /* ==================== 变量导出宏 ==================== */
@@ -279,10 +285,12 @@ typedef struct
 #endif
 
 #if SHELL_RX_BUF_SIZE > 0
-    /* 内置环形接收缓冲区 */
+    /* 读写计数器自然回绕，仅访问数组时取模。 */
     volatile uint8_t  rx_buf[SHELL_RX_BUF_SIZE];
-    volatile uint16_t rx_head; /* 写入位置 (中断写) */
-    volatile uint16_t rx_tail; /* 读取位置 (主循环读) */
+    volatile uint16_t rx_head;          /* 写入位置 (中断写) */
+    volatile uint16_t rx_tail;          /* 读取位置 (主循环读) */
+    volatile uint32_t rx_dropped_total; /* ISR 累计丢字节数 */
+    uint32_t          rx_dropped_reported;
 #endif
 
 #if SHELL_USING_LOG_QUEUE
@@ -300,9 +308,10 @@ typedef struct
     uint8_t esc_state;
     uint8_t esc_buf[4];
     uint8_t esc_idx;
-    uint8_t last_was_cr; /* 上一个字符是 CR，用于跳过 \r\n 中的 \n */
-    uint8_t is_active;   /* 命令执行中标志，用于尾行模式优化 */
-    uint8_t is_inited;   /* 首次任务初始化标志 */
+    uint8_t discard_line; /* 丢弃残缺命令直到回车或 Ctrl+C */
+    uint8_t last_was_cr;  /* 上一个字符是 CR，用于跳过 \r\n 中的 \n */
+    uint8_t is_active;    /* 命令执行中标志，用于尾行模式优化 */
+    uint8_t is_inited;    /* 首次任务初始化标志 */
 
 #if SHELL_USING_PASSTHROUGH
     volatile uint8_t is_passthrough; /* 主循环切换，日志 ISR 读取 */

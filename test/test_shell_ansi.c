@@ -1,10 +1,11 @@
 /**
  * @file    test_shell_ansi.c
- * @brief   ANSI颜色增强 Unity 单元测试
+ * @brief   ANSI颜色与终端输入 Unity 单元测试
  *
  * 覆盖范围:
  *   - shell_print_color     基本功能 / 空颜色 / 空指针防护
  *   - shell_printf_color    基本功能 / 空颜色 / 空指针防护
+ *   - shell_input           ESC 序列与行编辑
  *
  * 构建方式 (主机端GCC):
  *   cd test
@@ -206,6 +207,64 @@ void test_printf_color_null_write(void)
     shell_printf_color(&sh, ANSI_COLOR_RED, "test");
 }
 
+/* ==================== 终端输入 ==================== */
+
+static void input_sequence(const char* text)
+{
+    while (*text)
+    {
+        shell_input(&s_sh, *text++);
+    }
+}
+
+void test_escape_preserves_next_command(void)
+{
+    input_sequence("\033help");
+    TEST_ASSERT_EQUAL_STRING("help", s_sh.cmd_buf);
+}
+
+void test_delete_at_cursor(void)
+{
+    input_sequence("ABCD\033[D\033[D");
+    mock_write_reset();
+    input_sequence("\033[3~");
+    TEST_ASSERT_EQUAL_STRING("ABD", s_sh.cmd_buf);
+    TEST_ASSERT_EQUAL_UINT16(2, s_sh.cmd_pos);
+    TEST_ASSERT_EQUAL_STRING(ANSI_CLEARLN SHELL_PROMPT "ABD\033[1D", mock_write_get());
+
+    input_sequence("\033[C\033[3~");
+    TEST_ASSERT_EQUAL_STRING("ABD", s_sh.cmd_buf);
+    TEST_ASSERT_EQUAL_UINT16(3, s_sh.cmd_pos);
+}
+
+void test_unknown_csi_skips_through_final_byte(void)
+{
+    input_sequence("a\033[1;5Cb");
+    TEST_ASSERT_EQUAL_STRING("ab", s_sh.cmd_buf);
+}
+
+void test_control_key_interrupts_incomplete_csi(void)
+{
+    input_sequence("abc\033[\003ok");
+    TEST_ASSERT_EQUAL_STRING("ok", s_sh.cmd_buf);
+}
+
+void test_append_echoes_only_new_input(void)
+{
+    const char text[] = "01234567890123456789012345678901";
+    input_sequence(text);
+    TEST_ASSERT_EQUAL_UINT16(sizeof(text) - 1, mock_write_len());
+    TEST_ASSERT_EQUAL_STRING(text, mock_write_get());
+}
+
+void test_insert_redraws_line_and_restores_cursor(void)
+{
+    input_sequence("AC\033[D");
+    mock_write_reset();
+    shell_input(&s_sh, 'B');
+    TEST_ASSERT_EQUAL_STRING(ANSI_CLEARLN SHELL_PROMPT "ABC\033[1D", mock_write_get());
+}
+
 /* =================================================================
  * 主入口
  * ================================================================= */
@@ -238,6 +297,14 @@ int main(void)
     RUN_TEST(test_printf_color_null_shell);
     RUN_TEST(test_printf_color_null_fmt);
     RUN_TEST(test_printf_color_null_write);
+
+    /* 终端输入 */
+    RUN_TEST(test_escape_preserves_next_command);
+    RUN_TEST(test_delete_at_cursor);
+    RUN_TEST(test_unknown_csi_skips_through_final_byte);
+    RUN_TEST(test_control_key_interrupts_incomplete_csi);
+    RUN_TEST(test_append_echoes_only_new_input);
+    RUN_TEST(test_insert_redraws_line_and_restores_cursor);
 
     return UNITY_END();
 }

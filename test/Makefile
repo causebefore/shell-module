@@ -7,6 +7,7 @@
 #   make test_ansi - 编译并运行ANSI增强测试
 #   make test_auth - 编译并运行密码验证回调测试
 #   make test_port - 编译并运行端口适配器测试
+#   make test_export - 检查不同功能开关下的命令注册
 #   make test_all  - 运行所有测试
 #   make clean    - 清理
 #   make unity    - 下载Unity框架
@@ -41,7 +42,7 @@ TARGET_PORT := $(BUILD_DIR)/$(TARGET_PORT)
 
 SRCS    = test_shell.c test_shell_mock.c $(UNITY_DIR)/src/unity.c
 
-.PHONY: all build run clean unity test_log test_ansi test_auth test_port test_all
+.PHONY: all build run clean unity test_log test_ansi test_auth test_port test_export test_all
 
 all: build run
 
@@ -76,8 +77,15 @@ test_port: test_shell_port_adapter.c test_shell_mock.c $(UNITY_DIR)/src/unity.c 
 	$(CC) $(CFLAGS) -o $(TARGET_PORT) $^
 	./$(TARGET_PORT)
 
+# 公共头文件及命令导出宏编译检查
+test_export: test_shell_export.c
+	$(CC) $(CFLAGS) -fsyntax-only $<
+	$(CC) $(CFLAGS) -DSHELL_USING_AUTH=0 -fsyntax-only $<
+	$(CC) $(CFLAGS) -DSHELL_USING_COMPLETION=0 -fsyntax-only $<
+	$(CC) $(CFLAGS) -DSHELL_USING_COMPLETION=0 -DSHELL_USING_AUTH=0 -fsyntax-only $<
+
 # 运行所有测试
-test_all: all test_log test_ansi test_auth test_port
+test_all: all test_log test_ansi test_auth test_port test_export
 
 clean:
 	rm -f $(TARGET) $(TARGET_LOG) $(TARGET_ANSI) $(TARGET_AUTH) $(TARGET_PORT) *.o

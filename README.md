@@ -1,6 +1,6 @@
 ﻿# Shell
 
-轻量级嵌入式命令行界面，适用于调试和交互控制。
+面向固件开发和现场调试的嵌入式控制台。支持变量读写、命令和参数补全、透传及中断日志。
 
 ## 特性
 
@@ -74,6 +74,8 @@ void USART1_IRQHandler(void)
 
 ### 移植示例
 
+以下示例各自提供独立的初始化和任务入口。选择其中一个时，不要同时编译通用的 `shell_port.c`。
+
 | 示例                                   | 环境               |
 | -------------------------------------- | ------------------ |
 | `examples/stm32_hal/`                  | STM32 HAL 库       |
@@ -114,7 +116,7 @@ shell_printf_color(&sh, ANSI_COLOR_GREEN, "Value: %d\r\n", 42);
 
 ### 密码验证回调
 
-密码验证必须由 `password_verify` 接管。未设置回调时，所有用户登录都会失败。
+通用端口初始化后，用 `shell_port_get_shell()` 取得实例。登录需要同时设置用户表和 `password_verify` 回调。
 
 ```c
 static int my_verify(const shell_user_t* user, const char* pwd)
@@ -123,10 +125,13 @@ static int my_verify(const shell_user_t* user, const char* pwd)
     return check_password(user->name, pwd) ? 0 : -1;
 }
 
-shell_set_password_verify(&sh, my_verify);
+static const shell_user_t users[] = {{"operator", SHELL_PERM_USER}};
+// 在 shell_port_init 成功后调用
+shell_t* sh = shell_port_get_shell();
+shell_set_users(sh, users, sizeof(users) / sizeof(users[0]));
+shell_set_password_verify(sh, my_verify);
 
-// 清除验证回调，登录将失败
-shell_set_password_verify(&sh, NULL);
+// 如需停用登录，可调用 shell_set_password_verify(sh, NULL)。
 ```
 
 ## 配置选项
@@ -160,6 +165,16 @@ SHELL_EXPORT_CMD(hello, "Say hello", cmd_hello, SHELL_PERM_NONE);
 
 Keil 工程需要链接脚本提供 `SHELL_CMD` / `SHELL_VAR` execution region。
 
+关闭 `SHELL_USING_COMPLETION` 后，`SHELL_EXPORT_CMD_LIST` 仍然注册命令并保留权限设置，忽略补全列表。
+
+## 终端输入
+
+- 行尾追加只回显新字符。行中插入和 Delete（`ESC [ 3 ~`）会重绘并恢复光标。Esc 后直接输入普通字符会保留该字符。
+- 默认最多输入 127 个可打印字符，最多 16 个参数（含命令名）。超出任一上限时拒绝执行。行过长时按回车或 Ctrl+C 重新输入。
+- 内置接收队列的 64 字节全部可用。满后 ISR 只累计丢失字节数，`shell_task` 报告 `RX overflow`，清理积压数据并等待回车或 Ctrl+C。直接调用 `shell_rx_read` 的应用可检查 `rx_dropped_total`。
+- 通过命令进入透传时，CRLF 只提交一次，配对的 LF 不交给透传回调。透传期间不打印提示符和溢出信息。Ctrl+] 退出后再报告接收丢失。
+- 不需要变量调试时，可以设置 `SHELL_USING_VAR=0`，避免引入 `strtof` 等数值转换代码。使用 newlib-nano 并需要打印浮点变量时，应在链接选项中启用 `-u _printf_float`。
+
 ## 运行测试
 
 ```bash
@@ -175,6 +190,6 @@ make test_all   # 运行所有测试
 整数按目标类型转换，支持含 `e/E` 的十六进制数；溢出、尾部垃圾以及无符号负数均拒绝写入。
 浮点数支持科学计数法，拒绝范围错误和 NaN/Infinity，失败时保留原变量值。
 
-在 `test/` 下运行 `make test_all`，覆盖主功能、日志队列、ANSI、认证及端口适配器五组测试。
+在 `test/` 下运行 `make test_all`，覆盖主功能、日志队列、ANSI、认证和端口适配器，并检查权限与补全开关的四种命令注册组合。
 可通过 `UNITY_DIR=/path/to/Unity` 指定已有 Unity，通过相对路径 `BUILD_DIR=../../build-shell-tests` 指定测试产物位置。
 主测试会随直接包含的 Shell 源文件变化重新编译。

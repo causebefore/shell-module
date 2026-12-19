@@ -146,11 +146,11 @@ static void shell_uart_init(void)
 /* ==================== 日志输出 ==================== */
 
 /**
- * @brief 带时间戳的日志输出 (可在中断中调用)
- * @note  使用 ISR 安全日志队列，由主循环 drain 输出
+ * @brief 将格式化日志交给主循环输出，关闭日志队列时忽略此调用
  */
 void shell_log_printf(const char* fmt, ...)
 {
+#if SHELL_USING_LOG_QUEUE
     char    buf[128];
     va_list ap;
     va_start(ap, fmt);
@@ -165,6 +165,9 @@ void shell_log_printf(const char* fmt, ...)
         }
         shell_log_text_isr(&s_shell, buf);
     }
+#else
+    (void) fmt;
+#endif
 }
 
 /* ==================== 密码验证 (可选) ==================== */

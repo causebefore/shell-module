@@ -2,7 +2,7 @@
  *
  * @file shell.c
  * @author liu (lbq08@foxmail.com)
- * @brief 精简CLI版本 (支持命令导出宏)
+ * @brief 嵌入式调试控制台
  *
  * @copyright Copyright (c) 2026 liu
  * For study and research only
@@ -149,47 +149,30 @@ void shell_printf_color(shell_t* sh, const char* color, const char* fmt, ...)
 /* ==================== 环形接收缓冲区 ==================== */
 #if SHELL_RX_BUF_SIZE > 0
 
-/**
- * @brief 向接收缓冲区写入单字节 (中断安全)
- * @note  在UART接收中断中调用
- */
-void shell_rx_push(shell_t* sh, uint8_t ch)
-{
-    if (!sh)
-    {
-        return;
-    }
-    uint16_t next = (sh->rx_head + 1) & (SHELL_RX_BUF_SIZE - 1);
-    if (next != sh->rx_tail) /* 缓冲区未满 */
-    {
-        sh->rx_buf[sh->rx_head] = ch;
-        __asm volatile("" ::: "memory"); /* 确保数据写入先于 head 更新 */
-        sh->rx_head = next;
-    }
-    /* 满则丢弃 */
-}
-
-/**
- * @brief 向接收缓冲区写入多字节 (中断安全)
- * @note  在DMA接收完成中断中调用
- */
+/* 计数器之差表示占用量，满时仍能区分空队列，ISR 不负责打印错误。 */
 void shell_rx_push_buf(shell_t* sh, const uint8_t* data, uint16_t len)
 {
     if (!sh || !data)
     {
         return;
     }
+    uint16_t head = sh->rx_head;
     for (uint16_t i = 0; i < len; i++)
     {
-        uint16_t next = (sh->rx_head + 1) & (SHELL_RX_BUF_SIZE - 1);
-        if (next == sh->rx_tail)
+        if ((uint16_t) (head - sh->rx_tail) == SHELL_RX_BUF_SIZE)
         {
-            break; /* 缓冲区满 */
+            sh->rx_dropped_total += len - i;
+            break;
         }
-        sh->rx_buf[sh->rx_head] = data[i];
-        __asm volatile("" ::: "memory"); /* 确保数据写入先于 head 更新 */
-        sh->rx_head = next;
+        sh->rx_buf[head & (SHELL_RX_BUF_SIZE - 1)] = data[i];
+        __asm volatile("" ::: "memory");
+        sh->rx_head = ++head;
     }
+}
+
+void shell_rx_push(shell_t* sh, uint8_t ch)
+{
+    shell_rx_push_buf(sh, &ch, 1);
 }
 
 /**
@@ -210,8 +193,8 @@ int shell_rx_read(shell_t* sh, char* buf, uint16_t max_len)
 
     while (tail != head && cnt < max_len)
     {
-        buf[cnt++] = sh->rx_buf[tail];
-        tail       = (tail + 1) & (SHELL_RX_BUF_SIZE - 1);
+        buf[cnt++] = sh->rx_buf[tail & (SHELL_RX_BUF_SIZE - 1)];
+        tail++;
     }
     __asm volatile("" ::: "memory"); /* 确保数据读取完成后再更新 tail */
     sh->rx_tail = tail;              /* 更新读位置 */
@@ -552,7 +535,7 @@ static void exec_cmd(shell_t* sh)
     int32_t argc = 0;
     char*   ptr  = sh->cmd_buf;
 
-    while (*ptr && argc < SHELL_ARG_MAX)
+    while (*ptr)
     {
         while (*ptr == ' ' || *ptr == '\t')
         {
@@ -561,6 +544,11 @@ static void exec_cmd(shell_t* sh)
         if (!*ptr)
         {
             break;
+        }
+        if (argc == SHELL_ARG_MAX)
+        {
+            shell_print(sh, "Too many arguments\r\n");
+            return;
         }
         argv[argc++] = ptr;
         while (*ptr && *ptr != ' ' && *ptr != '\t')
@@ -607,13 +595,29 @@ static void exec_cmd(shell_t* sh)
 
 /* ==================== ESC序列处理 ==================== */
 
-static void handle_esc(shell_t* sh, char ch)
+/* 返回 0 表示当前字符不是序列的一部分，交回普通按键处理。 */
+static uint8_t handle_esc(shell_t* sh, char ch)
 {
-    sh->esc_buf[sh->esc_idx++] = ch;
-
-    if (sh->esc_idx >= 2 && sh->esc_buf[0] == '[')
+    if ((sh->esc_idx == 0 && ch != '[') || ch < 0x20 || ch >= 0x7F)
     {
-        switch (sh->esc_buf[1])
+        sh->esc_state = 0;
+        sh->esc_idx   = 0;
+        return 0;
+    }
+
+    /* CSI 以 '[' 开头。参数过长时仅保存前缀，继续等到结束字节 (0x40~0x7E)。 */
+    if (sh->esc_idx == 0 || ch < 0x40)
+    {
+        if (sh->esc_idx < sizeof(sh->esc_buf))
+        {
+            sh->esc_buf[sh->esc_idx++] = ch;
+        }
+        return 1;
+    }
+
+    if (sh->esc_idx == 1)
+    {
+        switch (ch)
         {
 #if SHELL_USING_HISTORY
             case 'A':
@@ -658,31 +662,50 @@ static void handle_esc(shell_t* sh, char ch)
             default:
                 break;
         }
-        sh->esc_state = 0;
-        sh->esc_idx   = 0;
     }
-
-    if (sh->esc_idx >= sizeof(sh->esc_buf))
+    else if (sh->esc_idx == 2 && sh->esc_buf[1] == '3' && ch == '~' && sh->cmd_pos < sh->cmd_len)
     {
-        sh->esc_state = 0;
-        sh->esc_idx   = 0;
+        /* Delete 删除光标处的字符，连同结尾的 NUL 一起前移。 */
+        memmove(&sh->cmd_buf[sh->cmd_pos], &sh->cmd_buf[sh->cmd_pos + 1], sh->cmd_len - sh->cmd_pos);
+        sh->cmd_len--;
+        refresh_line(sh);
     }
+    sh->esc_state = 0;
+    sh->esc_idx   = 0;
+    return 1;
 }
 
 /* ==================== 行提交 (公共逻辑) ==================== */
 
+static void reset_line(shell_t* sh)
+{
+    sh->cmd_len      = 0;
+    sh->cmd_pos      = 0;
+    sh->cmd_buf[0]   = '\0';
+    sh->discard_line = 0;
+    sh->esc_state    = 0;
+    sh->esc_idx      = 0;
+}
+
 static void commit_line(shell_t* sh)
 {
     shell_print(sh, STR_CRLF);
-    sh->cmd_buf[sh->cmd_len] = '\0';
+    if (!sh->discard_line)
+    {
+        sh->cmd_buf[sh->cmd_len] = '\0';
 #if SHELL_USING_HISTORY
-    hist_add(sh, sh->cmd_buf);
-    sh->hist_cur = sh->hist_cnt;
+        hist_add(sh, sh->cmd_buf);
+        sh->hist_cur = sh->hist_cnt;
 #endif
-    exec_cmd(sh);
-    sh->cmd_len    = 0;
-    sh->cmd_pos    = 0;
-    sh->cmd_buf[0] = '\0';
+        exec_cmd(sh);
+    }
+    reset_line(sh);
+#if SHELL_USING_PASSTHROUGH
+    if (sh->is_passthrough)
+    {
+        return;
+    }
+#endif
     show_prompt(sh);
 }
 
@@ -695,10 +718,14 @@ void shell_input(shell_t* sh, char ch)
         return;
     }
 
-    /* 仅紧邻 CR 的 LF 属于同一换行，ESC/透传等路径也要结束配对。 */
-    if (ch != KEY_LF)
+    /* CR 提交命令后可能已进入透传，仍须先消费配对的 LF。 */
+    if (sh->last_was_cr)
     {
         sh->last_was_cr = 0;
+        if (ch == KEY_LF)
+        {
+            return;
+        }
     }
 
 #if SHELL_USING_PASSTHROUGH
@@ -717,9 +744,13 @@ void shell_input(shell_t* sh, char ch)
     }
 #endif
 
-    if (sh->esc_state)
+    if (sh->discard_line && ch != KEY_CR && ch != KEY_LF && ch != KEY_CTRL_C)
     {
-        handle_esc(sh, ch);
+        return;
+    }
+
+    if (sh->esc_state && handle_esc(sh, ch))
+    {
         return;
     }
 
@@ -749,31 +780,26 @@ void shell_input(shell_t* sh, char ch)
             break;
 
         case KEY_CR:
-            sh->last_was_cr = 1;
-            commit_line(sh);
-            break;
-
         case KEY_LF:
-            /* 跳过 \r\n 序列中的 \n；单独的 \n 视作回车 */
-            if (sh->last_was_cr)
-            {
-                sh->last_was_cr = 0;
-                break;
-            }
+            sh->last_was_cr = (ch == KEY_CR);
             commit_line(sh);
             break;
 
         case KEY_CTRL_C:
             shell_print(sh, STR_CTRL_C);
-            sh->cmd_len    = 0;
-            sh->cmd_pos    = 0;
-            sh->cmd_buf[0] = '\0';
+            reset_line(sh);
             show_prompt(sh);
             break;
 
         default:
-            if (ch >= 0x20 && ch < 0x7F && sh->cmd_len < SHELL_CMD_SIZE - 1)
+            if (ch >= 0x20 && ch < 0x7F)
             {
+                if (sh->cmd_len >= SHELL_CMD_SIZE - 1)
+                {
+                    sh->discard_line = 1;
+                    shell_print(sh, "\r\nLine too long, press Enter to retry");
+                    break;
+                }
                 if (sh->cmd_pos < sh->cmd_len)
                 {
                     memmove(&sh->cmd_buf[sh->cmd_pos + 1], &sh->cmd_buf[sh->cmd_pos], sh->cmd_len - sh->cmd_pos);
@@ -781,7 +807,14 @@ void shell_input(shell_t* sh, char ch)
                 sh->cmd_buf[sh->cmd_pos++] = ch;
                 sh->cmd_len++;
                 sh->cmd_buf[sh->cmd_len] = '\0';
-                refresh_line(sh);
+                if (sh->cmd_pos < sh->cmd_len)
+                {
+                    refresh_line(sh);
+                }
+                else if (sh->write)
+                {
+                    sh->write(&ch, 1);
+                }
             }
             break;
     }
@@ -859,7 +892,29 @@ void shell_task(shell_t* sh)
     /* 无read回调时, 使用内置环形缓冲区 */
     else
     {
-        len = shell_rx_read(sh, buf, sizeof(buf));
+        len              = shell_rx_read(sh, buf, sizeof(buf));
+        uint32_t dropped = sh->rx_dropped_total;
+        if (dropped != sh->rx_dropped_reported)
+        {
+    #if SHELL_USING_PASSTHROUGH
+            /* 继续交付已收到的透传字节，遇到退出键即停止，防止残缺命令进入 CLI。 */
+            for (int32_t i = 0; i < len && sh->is_passthrough; i++)
+            {
+                shell_input(sh, buf[i]);
+            }
+            if (!sh->is_passthrough)
+    #endif
+            {
+                /* 退出透传后再报告丢失，清除积压数据并等待下一行边界。 */
+                sh->rx_dropped_reported = dropped;
+                sh->rx_tail             = sh->rx_head;
+                reset_line(sh);
+                sh->last_was_cr  = 0;
+                sh->discard_line = 1;
+                shell_print(sh, "\r\nRX overflow, press Enter to retry");
+            }
+            len = 0;
+        }
     }
 #endif
 
@@ -1225,7 +1280,7 @@ int cmd_var(int argc, char* argv[])
         return -1;
     }
 
-    if (argc < 2)
+    if (argc < 2 || argc > 3)
     {
         shell_print(sh, STR_USAGE_VAR);
         return -1;

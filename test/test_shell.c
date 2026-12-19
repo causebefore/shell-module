@@ -270,7 +270,7 @@ void test_rx_push_multiple(void)
     TEST_ASSERT_EQUAL_CHAR('C', buf[2]);
 }
 
-void test_rx_push_overflow(void)
+void test_rx_push_full_capacity(void)
 {
     for (uint16_t i = 0; i < SHELL_RX_BUF_SIZE; i++)
     {
@@ -278,7 +278,51 @@ void test_rx_push_overflow(void)
     }
     char buf[SHELL_RX_BUF_SIZE];
     int  n = shell_rx_read(&s_sh, buf, sizeof(buf));
-    TEST_ASSERT_EQUAL_INT(SHELL_RX_BUF_SIZE - 1, n);
+    TEST_ASSERT_EQUAL_INT(SHELL_RX_BUF_SIZE, n);
+    for (int i = 0; i < n; i++)
+    {
+        TEST_ASSERT_EQUAL_CHAR('0' + i % 10, buf[i]);
+    }
+}
+
+void test_rx_full_dma_frame_includes_enter(void)
+{
+    uint8_t data[SHELL_RX_BUF_SIZE];
+    memset(data, ' ', sizeof(data));
+    memcpy(data, "var test_uint 10", sizeof("var test_uint 10") - 1);
+    data[sizeof(data) - 1] = '\r';
+    s_sh.read              = NULL;
+    /* Start off the ring boundary so the frame spans both ends. */
+    shell_rx_push(&s_sh, ' ');
+    shell_task(&s_sh);
+    shell_rx_push_buf(&s_sh, data, sizeof(data));
+    while (s_sh.rx_head != s_sh.rx_tail)
+    {
+        shell_task(&s_sh);
+    }
+    TEST_ASSERT_EQUAL_UINT(10, s_test_uint);
+    TEST_ASSERT_EQUAL_UINT(0, s_sh.cmd_len);
+}
+
+void test_rx_overflow_rejects_broken_command(void)
+{
+    uint8_t data[SHELL_RX_BUF_SIZE + 1];
+    memset(data, ' ', sizeof(data));
+    data[sizeof(data) - 1] = '0';
+    s_sh.read              = NULL;
+    input_string("var test_uint 1");
+    mock_write_reset();
+    shell_rx_push_buf(&s_sh, data, sizeof(data));
+    TEST_ASSERT_EQUAL_UINT(0, mock_write_len());
+    while (s_sh.rx_head != s_sh.rx_tail)
+    {
+        shell_task(&s_sh);
+    }
+    TEST_ASSERT_TRUE(mock_write_contains("RX overflow"));
+    input_string("var test_uint 5\r\n");
+    TEST_ASSERT_EQUAL_UINT(100, s_test_uint);
+    input_command("var test_uint 9");
+    TEST_ASSERT_EQUAL_UINT(9, s_test_uint);
 }
 
 void test_rx_push_buf_normal(void)
@@ -355,6 +399,40 @@ void test_input_buffer_full(void)
     TEST_ASSERT_EQUAL_UINT16(SHELL_CMD_SIZE - 1, s_sh.cmd_len);
     shell_input(&s_sh, 'B');
     TEST_ASSERT_EQUAL_UINT16(SHELL_CMD_SIZE - 1, s_sh.cmd_len);
+}
+
+void test_input_overflow_refuses_partial_write(void)
+{
+    const char prefix[] = "var test_uint";
+    input_string(prefix);
+    for (size_t i = sizeof(prefix) - 1; i < SHELL_CMD_SIZE - 2; i++)
+    {
+        shell_input(&s_sh, ' ');
+    }
+    mock_write_reset();
+    input_string("10");
+    input_string("\r\n");
+    TEST_ASSERT_EQUAL_UINT(100, s_test_uint);
+    TEST_ASSERT_EQUAL_UINT(0, s_sh.hist_cnt);
+    TEST_ASSERT_TRUE(mock_write_contains("Line too long"));
+    input_command("var test_uint 10");
+    TEST_ASSERT_EQUAL_UINT(10, s_test_uint);
+}
+
+void test_input_limit_accepts_last_byte_and_ctrl_c_recovers(void)
+{
+    for (int i = 0; i < SHELL_CMD_SIZE; i++)
+    {
+        shell_input(&s_sh, 'x');
+    }
+    shell_input(&s_sh, KEY_CTRL_C);
+    const char command[] = "var test_uint 8";
+    for (size_t i = 0; i < SHELL_CMD_SIZE - sizeof(command); i++)
+    {
+        shell_input(&s_sh, ' ');
+    }
+    input_command(command);
+    TEST_ASSERT_EQUAL_UINT(8, s_test_uint);
 }
 
 void test_input_backspace_at_start(void)
@@ -495,14 +573,26 @@ void test_exec_max_args(void)
     {
         cmd[pos++] = *prefix++;
     }
-    for (int i = 1; i < SHELL_ARG_MAX + 2 && pos < SHELL_CMD_SIZE - 3; i++)
+    for (int i = 1; i < SHELL_ARG_MAX && pos < SHELL_CMD_SIZE - 3; i++)
     {
         cmd[pos++] = ' ';
         cmd[pos++] = (char) ('a' + (i % 26));
     }
     cmd[pos] = '\0';
     input_command(cmd);
-    TEST_ASSERT_TRUE(test_cmd_record_get_argc() <= SHELL_ARG_MAX);
+    TEST_ASSERT_EQUAL_INT(SHELL_ARG_MAX, test_cmd_record_get_argc());
+}
+
+void test_exec_excess_args_rejected(void)
+{
+    input_string("var test_uint 5");
+    for (int i = 3; i <= SHELL_ARG_MAX; i++)
+    {
+        input_string(" a");
+    }
+    shell_input(&s_sh, '\r');
+    TEST_ASSERT_EQUAL_UINT(100, s_test_uint);
+    TEST_ASSERT_TRUE(mock_write_contains("Too many arguments"));
 }
 
 /* =================================================================
@@ -648,6 +738,13 @@ void test_var_write_bool(void)
 {
     input_command("var test_bool 0");
     TEST_ASSERT_EQUAL_UINT8(0, s_test_bool);
+}
+
+void test_var_rejects_extra_values(void)
+{
+    input_command("var test_uint 10 20");
+    TEST_ASSERT_EQUAL_UINT(100, s_test_uint);
+    TEST_ASSERT_TRUE(mock_write_contains("Usage: var"));
 }
 
 void test_var_rejects_invalid_int_value(void)
@@ -797,6 +894,58 @@ static void test_pt_handler(uint8_t ch)
 {
     s_pt_last_ch = ch;
     s_pt_call_cnt++;
+}
+
+static int enter_transfer(int argc, char** argv)
+{
+    (void) argc;
+    (void) argv;
+    shell_set_passthrough(&s_sh, test_pt_handler);
+    return 0;
+}
+
+void test_passthrough_from_command_consumes_crlf_once(void)
+{
+    static const shell_cmd_t commands[] = {
+        {.name = "pt", .func = enter_transfer}
+    };
+    s_sh.cmds     = commands;
+    s_sh.cmd_cnt  = 1;
+    s_pt_call_cnt = 0;
+    input_string("pt\r\nX");
+    TEST_ASSERT_EQUAL_INT(1, s_pt_call_cnt);
+    TEST_ASSERT_EQUAL_UINT8('X', s_pt_last_ch);
+    TEST_ASSERT_FALSE(mock_write_contains(SHELL_PROMPT));
+    shell_input(&s_sh, '\n');
+    TEST_ASSERT_EQUAL_INT(2, s_pt_call_cnt);
+    TEST_ASSERT_EQUAL_UINT8('\n', s_pt_last_ch);
+    shell_input(&s_sh, KEY_CTRL_EXIT);
+    TEST_ASSERT_TRUE(mock_write_contains(SHELL_PROMPT));
+}
+
+void test_rx_overflow_across_transfer_exit(void)
+{
+    uint8_t    frame[SHELL_RX_BUF_SIZE + 1];
+    const char command[] = "var test_uint 10";
+    memset(frame, 'x', sizeof(frame));
+    frame[sizeof(frame) - sizeof(command)] = KEY_CTRL_EXIT;
+    memcpy(frame + sizeof(frame) - sizeof(command) + 1, command, sizeof(command) - 1);
+    s_sh.read = NULL;
+    shell_set_passthrough(&s_sh, test_pt_handler);
+    mock_write_reset();
+    shell_rx_push_buf(&s_sh, frame, sizeof(frame));
+    shell_task(&s_sh);
+    TEST_ASSERT_EQUAL_UINT(0, mock_write_len());
+    while (s_sh.rx_head != s_sh.rx_tail)
+    {
+        shell_task(&s_sh);
+    }
+    shell_input(&s_sh, '\r');
+    TEST_ASSERT_FALSE(s_sh.is_passthrough);
+    TEST_ASSERT_EQUAL_UINT(100, s_test_uint);
+    TEST_ASSERT_TRUE(mock_write_contains("RX overflow"));
+    input_command("var test_uint 9");
+    TEST_ASSERT_EQUAL_UINT(9, s_test_uint);
 }
 
 void test_passthrough_enter(void)
@@ -1226,7 +1375,9 @@ int main(void)
     /* 环形缓冲区 */
     RUN_TEST(test_rx_push_single);
     RUN_TEST(test_rx_push_multiple);
-    RUN_TEST(test_rx_push_overflow);
+    RUN_TEST(test_rx_push_full_capacity);
+    RUN_TEST(test_rx_full_dma_frame_includes_enter);
+    RUN_TEST(test_rx_overflow_rejects_broken_command);
     RUN_TEST(test_rx_push_buf_normal);
     RUN_TEST(test_rx_push_buf_null);
     RUN_TEST(test_rx_read_empty);
@@ -1238,6 +1389,8 @@ int main(void)
     RUN_TEST(test_input_normal_char);
     RUN_TEST(test_input_printable_range);
     RUN_TEST(test_input_buffer_full);
+    RUN_TEST(test_input_overflow_refuses_partial_write);
+    RUN_TEST(test_input_limit_accepts_last_byte_and_ctrl_c_recovers);
     RUN_TEST(test_input_backspace_at_start);
     RUN_TEST(test_input_backspace_delete_char);
     RUN_TEST(test_input_del_key);
@@ -1255,6 +1408,7 @@ int main(void)
     RUN_TEST(test_exec_record_args);
     RUN_TEST(test_exec_error_code);
     RUN_TEST(test_exec_max_args);
+    RUN_TEST(test_exec_excess_args_rejected);
 
     /* 历史记录 */
     RUN_TEST(test_history_add_and_navigate);
@@ -1276,6 +1430,7 @@ int main(void)
     RUN_TEST(test_var_write_hex);
     RUN_TEST(test_var_write_float);
     RUN_TEST(test_var_write_bool);
+    RUN_TEST(test_var_rejects_extra_values);
     RUN_TEST(test_var_rejects_invalid_int_value);
     RUN_TEST(test_var_rejects_trailing_integer_garbage);
     RUN_TEST(test_var_rejects_trailing_float_garbage);
@@ -1297,6 +1452,8 @@ int main(void)
     RUN_TEST(test_set_users_null);
 
     /* 透传模式 */
+    RUN_TEST(test_passthrough_from_command_consumes_crlf_once);
+    RUN_TEST(test_rx_overflow_across_transfer_exit);
     RUN_TEST(test_passthrough_enter);
     RUN_TEST(test_passthrough_exit);
     RUN_TEST(test_passthrough_null_params);

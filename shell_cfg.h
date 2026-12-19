@@ -1,6 +1,6 @@
 /**
  * @file    shell_cfg.h
- * @brief   Shell配置 - 精简CLI版本
+ * @brief   嵌入式调试控制台配置
  */
 
 #ifndef SHELL_CFG_H_

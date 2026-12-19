@@ -228,8 +228,10 @@ extern const shell_var_t __shell_var_start[];
 extern const shell_var_t __shell_var_end[];
     #endif
 
-    #define SHELL_VAR_LIST()  (__shell_var_start)
-    #define SHELL_VAR_COUNT() ((uint16_t) (__shell_var_end - __shell_var_start))
+    #define SHELL_VAR_LIST() (__shell_var_start)
+    /* 段边界由链接器提供，用字节地址计算条目数。 */
+    #define SHELL_VAR_COUNT()                                                                                          \
+        ((uint16_t) (((uintptr_t) __shell_var_end - (uintptr_t) __shell_var_start) / sizeof(shell_var_t)))
 
 #endif /* SHELL_USING_VAR */
 
@@ -257,8 +259,9 @@ extern const shell_cmd_t __shell_cmd_end[];
     #endif
 
     /* 获取导出命令列表 */
-    #define SHELL_CMD_LIST()  (__shell_cmd_start)
-    #define SHELL_CMD_COUNT() ((uint16_t) (__shell_cmd_end - __shell_cmd_start))
+    #define SHELL_CMD_LIST() (__shell_cmd_start)
+    #define SHELL_CMD_COUNT()                                                                                          \
+        ((uint16_t) (((uintptr_t) __shell_cmd_end - (uintptr_t) __shell_cmd_start) / sizeof(shell_cmd_t)))
 #endif /* SHELL_USING_CMD_EXPORT */
 
 /* Shell控制块 */
@@ -380,7 +383,7 @@ int  cmd_whoami(int argc, char* argv[]);
 
 /* 使用导出命令初始化 (配合 SHELL_EXPORT_CMD 宏，需链接脚本支持) */
 #if SHELL_USING_CMD_EXPORT
-    #define shell_init_export(sh, w) shell_init(sh, &(shell_config_t){.write = w})
+    #define shell_init_export(sh, w) shell_init(sh, &(shell_config_t) {.write = w})
 #endif
 
 #endif

@@ -36,7 +36,8 @@ jobs:
       arm-defines: "-DSHELL_USING_CMD_EXPORT=0 -DSHELL_USING_VAR=0"
       arm-cpus: '["cortex-m0","cortex-m3","cortex-m4"]'
       enable-format-check: true
-      cppcheck-files: "shell.c shell.h shell_cfg.h"
+      # 通过编译单元检查公共头文件，避免单独分析声明时误报未使用的结构体成员。
+      cppcheck-files: "shell.c shell_log.c shell_port.c"
       cppcheck-suppress: "missingIncludeSystem,unusedFunction,comparePointers"
       copilot-instructions: |
         这是一个 ARM Cortex-M 裸机嵌入式 CLI 模块。

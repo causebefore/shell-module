@@ -808,6 +808,94 @@ void test_var_no_args(void)
  * 测试组9: 用户认证
  * ================================================================= */
 
+static int verify_edited_password(const shell_user_t* user, const char* password)
+{
+    return strcmp(user->name, "user") == 0 && strcmp(password, "Q7!k") == 0 ? 0 : -1;
+}
+
+void test_login_echo_masks_only_password(void)
+{
+    shell_set_password_verify(&s_sh, verify_edited_password);
+    input_string("  login  user   Q7!k");
+    TEST_ASSERT_EQUAL_STRING("  login  user   ****", mock_write_get());
+    input_string("\r\n");
+    TEST_ASSERT_TRUE(s_sh.is_checked);
+    TEST_ASSERT_TRUE(mock_write_contains("Welcome, user!"));
+    TEST_ASSERT_FALSE(mock_write_contains("Q7!k"));
+}
+
+void test_login_failed_attempt_and_next_command(void)
+{
+    input_string("login user Q7!k tail\r\n");
+    TEST_ASSERT_TRUE(mock_write_contains("Password incorrect"));
+    TEST_ASSERT_FALSE(mock_write_contains("Q7!k"));
+    TEST_ASSERT_FALSE(mock_write_contains("tail"));
+    mock_write_reset();
+    input_string("login2 user visible");
+    TEST_ASSERT_EQUAL_STRING("login2 user visible", mock_write_get());
+}
+
+void test_login_edits_never_reveal_characters(void)
+{
+    shell_set_password_verify(&s_sh, verify_edited_password);
+    input_string("login user ");
+    mock_write_reset();
+    input_string("Q7?kX\b\033[D\033[D\033[3~!\033[C\t");
+    TEST_ASSERT_FALSE(mock_write_contains("Q"));
+    TEST_ASSERT_FALSE(mock_write_contains("?"));
+    TEST_ASSERT_FALSE(mock_write_contains("!"));
+    TEST_ASSERT_FALSE(mock_write_contains("k"));
+    TEST_ASSERT_TRUE(mock_write_contains("login user ****"));
+    shell_input(&s_sh, '\r');
+    TEST_ASSERT_TRUE(s_sh.is_checked);
+}
+
+void test_login_protects_password_boundary_and_cancels(void)
+{
+    input_string("login user Q7!k");
+    mock_write_reset();
+    for (int i = 0; i < 6; i++)
+    {
+        input_string("\033[D");
+    }
+    shell_input(&s_sh, KEY_BS);
+    TEST_ASSERT_FALSE(mock_write_contains("Q7!k"));
+    TEST_ASSERT_EQUAL_STRING("login user Q7!k", s_sh.cmd_buf);
+    shell_input(&s_sh, KEY_CTRL_C);
+    mock_write_reset();
+    input_string("record user visible");
+    TEST_ASSERT_EQUAL_STRING("record user visible", mock_write_get());
+}
+
+void test_login_edit_to_command_protects_new_password(void)
+{
+    input_string("loginX user tmp");
+    for (int i = 0; i < 10; i++)
+    {
+        input_string("\033[D");
+    }
+    /* Delete the X to complete the login command, then insert at the password boundary. */
+    mock_write_reset();
+    input_string("\033[3~Q");
+    TEST_ASSERT_TRUE(mock_write_contains("login user ***"));
+    TEST_ASSERT_FALSE(mock_write_contains("tmp"));
+    TEST_ASSERT_FALSE(mock_write_contains("Q"));
+}
+
+void test_login_log_redraws_are_masked(void)
+{
+    input_string("login user Q7!k\033[D");
+    mock_write_reset();
+    shell_log("one\r\n", 5);
+    TEST_ASSERT_FALSE(mock_write_contains("Q7!k"));
+    TEST_ASSERT_TRUE(mock_write_contains("login user ****\033[K\033[1D"));
+    mock_write_reset();
+    shell_log_text_isr(&s_sh, "two\r\n");
+    shell_log_drain(&s_sh);
+    TEST_ASSERT_FALSE(mock_write_contains("Q7!k"));
+    TEST_ASSERT_TRUE(mock_write_contains("login user ****\033[1D"));
+}
+
 void test_login_no_password_user(void)
 {
     int ret = shell_login(&s_sh, "user", "");
@@ -1440,6 +1528,12 @@ int main(void)
     RUN_TEST(test_var_no_args);
 
     /* 用户认证 */
+    RUN_TEST(test_login_echo_masks_only_password);
+    RUN_TEST(test_login_failed_attempt_and_next_command);
+    RUN_TEST(test_login_edits_never_reveal_characters);
+    RUN_TEST(test_login_protects_password_boundary_and_cancels);
+    RUN_TEST(test_login_edit_to_command_protects_new_password);
+    RUN_TEST(test_login_log_redraws_are_masked);
     RUN_TEST(test_login_no_password_user);
     RUN_TEST(test_login_user_not_found);
     RUN_TEST(test_login_null_params);

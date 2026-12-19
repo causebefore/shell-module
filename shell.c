@@ -220,13 +220,59 @@ static void show_prompt(shell_t* sh)
 #endif
 }
 
+#if SHELL_USING_AUTH || SHELL_USING_HISTORY
+/* 登录识别与 exec_cmd 使用相同的单词边界，历史记录和回显共用。 */
+static const char* login_args(const char* line)
+{
+    const char*  name = line + strspn(line, " \t");
+    const size_t len  = sizeof("login") - 1;
+    if (strncmp(name, "login", len) || (name[len] && name[len] != ' ' && name[len] != '\t'))
+    {
+        return NULL;
+    }
+    return name + len;
+}
+#endif
+
+/* 0 表示尚未输入口令。口令非空时，光标不能越过它去改动命令或用户名。 */
+static uint16_t password_start(const shell_t* sh)
+{
+#if SHELL_USING_AUTH
+    const char* arg = login_args(sh->cmd_buf);
+    if (arg)
+    {
+        arg += strspn(arg, " \t");
+        arg += strcspn(arg, " \t");
+        arg += strspn(arg, " \t");
+        if (*arg)
+        {
+            return (uint16_t) (arg - sh->cmd_buf);
+        }
+    }
+#else
+    (void) sh;
+#endif
+    return 0;
+}
+
 static void refresh_line(shell_t* sh)
 {
+    /* 行中编辑可能刚刚把普通命令改成 login。 */
+    uint16_t start = password_start(sh);
+    if (sh->cmd_pos < start)
+    {
+        sh->cmd_pos = start;
+    }
     shell_print(sh, ANSI_CLEARLN);
     show_prompt(sh);
     if (sh->cmd_len > 0 && sh->write)
     {
-        sh->write(sh->cmd_buf, sh->cmd_len);
+        uint16_t visible = start ? start : sh->cmd_len;
+        sh->write(sh->cmd_buf, visible);
+        for (uint16_t i = visible; i < sh->cmd_len; i++)
+        {
+            sh->write("*", 1);
+        }
     }
     int16_t back = (int16_t) (sh->cmd_len - sh->cmd_pos);
     if (back > 0)
@@ -244,7 +290,6 @@ static void refresh_line(shell_t* sh)
 
 #if SHELL_USING_HISTORY
 
-    #define STR_LOGIN_PREFIX "login"
     #define STR_LOGIN_MASKED "login ***"
 
 static void hist_add(shell_t* sh, const char* cmd)
@@ -253,14 +298,7 @@ static void hist_add(shell_t* sh, const char* cmd)
     {
         return;
     }
-    /* 与 exec_cmd 的空白分隔规则一致；先脱敏再去重，不保存认证参数。 */
-    const char* name = cmd;
-    while (*name == ' ' || *name == '\t')
-    {
-        name++;
-    }
-    size_t name_len = strcspn(name, " \t");
-    if (name_len == sizeof(STR_LOGIN_PREFIX) - 1 && strncmp(name, STR_LOGIN_PREFIX, name_len) == 0)
+    if (login_args(cmd))
     {
         cmd = STR_LOGIN_MASKED;
     }
@@ -653,7 +691,7 @@ static uint8_t handle_esc(shell_t* sh, char ch)
                 }
                 break;
             case 'D': /* 左 */
-                if (sh->cmd_pos > 0)
+                if (sh->cmd_pos > password_start(sh))
                 {
                     sh->cmd_pos--;
                     shell_print(sh, ANSI_LEFT);
@@ -763,13 +801,16 @@ void shell_input(shell_t* sh, char ch)
 
         case KEY_TAB:
 #if SHELL_USING_COMPLETION
-            do_completion(sh);
+            if (!password_start(sh))
+            {
+                do_completion(sh);
+            }
 #endif
             break;
 
         case KEY_BS:
         case KEY_DEL:
-            if (sh->cmd_pos > 0)
+            if (sh->cmd_pos > password_start(sh))
             {
                 memmove(&sh->cmd_buf[sh->cmd_pos - 1], &sh->cmd_buf[sh->cmd_pos], sh->cmd_len - sh->cmd_pos);
                 sh->cmd_pos--;
@@ -813,7 +854,7 @@ void shell_input(shell_t* sh, char ch)
                 }
                 else if (sh->write)
                 {
-                    sh->write(&ch, 1);
+                    sh->write(password_start(sh) ? "*" : &ch, 1);
                 }
             }
             break;
@@ -1036,10 +1077,11 @@ void shell_log(const char* buf, int len)
         out_buf[pos++] = *prompt++;
     }
 
-    /* 当前命令 (使用快照长度) */
+    /* 同步日志与普通重绘使用相同的口令边界。 */
+    uint16_t start = password_start(sh);
     for (uint16_t i = 0; i < snap_len && pos < (int16_t) sizeof(out_buf) - 1; i++)
     {
-        out_buf[pos++] = sh->cmd_buf[i];
+        out_buf[pos++] = (start && i >= start) ? '*' : sh->cmd_buf[i];
     }
 
     /* 清除光标到行尾的残留字符 */
